@@ -5,6 +5,20 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.1dev11] - 2026-12-25
+
+### Security
+
+- **The MCP auth token was partly written to the add-on log.** Every request
+  to `/sse` logged the first 50 characters of the `Authorization` header, so
+  up to 43 characters of a Bearer token. The log now only says whether the
+  header is `present` or `missing`.
+- A Basic auth decoding error now logs only the error type (its message could
+  quote bytes of the credentials), and a rejected token no longer logs its
+  length.
+- If you share or keep add-on logs from an earlier version, generate a new
+  `mcp_auth_token` after updating.
+
 ## [0.5.1dev9] - 2026-08-16
 
 ### Fixed

@@ -52,10 +52,11 @@ class BearerAuthMiddleware:
         # Check for Authorization header
         auth_header = request.headers.get("Authorization", "")
 
-        # Log headers for debugging (only on /sse endpoint)
+        # Log for debugging (only on /sse endpoint). Never log any part of the
+        # header: it carries the token.
         if path == "/sse":
             logger.info(f"Auth request to {path}")
-            logger.info(f"Authorization header: {auth_header[:50] if auth_header else 'MISSING'}...")
+            logger.info(f"Authorization header: {'present' if auth_header else 'missing'}")
 
         async def deny(content: str) -> None:
             response = Response(
@@ -91,14 +92,15 @@ class BearerAuthMiddleware:
                     token = decoded
                     logger.debug("Using Basic authentication (single value)")
             except Exception as e:
-                logger.error(f"Failed to decode Basic auth: {e}")
+                # Only the error type: the message can quote bytes of the credentials.
+                logger.error(f"Failed to decode Basic auth: {type(e).__name__}")
 
         if not token:
             await deny("Invalid Authorization header format")
             return
 
         if token != config.mcp_auth_token:
-            logger.warning(f"Invalid token received (length: {len(token)})")
+            logger.warning("Invalid token received")
             await deny("Invalid token")
             return
 
@@ -152,6 +154,8 @@ MCP Server connected to Homebox at: {config.homebox_url}
 - homebox_create_item - Create new item
 - homebox_update_item - Update item
 - homebox_move_item - Move item to another location
+- homebox_add_item_attachment - Attach a photo or document (e.g. PDF manual/receipt) to an item
+- homebox_add_item_attachment_from_url - Attach a photo or document fetched from a URL to an item
 - homebox_delete_item - Remove item
 
 ### Labels
@@ -577,6 +581,14 @@ async def homepage(request):
                     <div class="tool-desc">Move item to another location</div>
                 </div>
                 <div class="tool-item">
+                    <div class="tool-name">homebox_add_item_attachment</div>
+                    <div class="tool-desc">Attach a photo or document to an item</div>
+                </div>
+                <div class="tool-item">
+                    <div class="tool-name">homebox_add_item_attachment_from_url</div>
+                    <div class="tool-desc">Attach a photo or document fetched from a URL</div>
+                </div>
+                <div class="tool-item">
                     <div class="tool-name">homebox_delete_item</div>
                     <div class="tool-desc">Delete item</div>
                 </div>
@@ -606,7 +618,7 @@ async def homepage(request):
         <footer>
             <p>
                 <a href="https://github.com/oangelo/homebox-mcp" target="_blank">GitHub</a> ·
-                Designed for use with the <a href="https://github.com/Oddiesea/homebox-ingress-ha-addon" target="_blank">Homebox HA Addon</a>
+                Designed for use with the <a href="https://github.com/Crafter-Y/homebox-addon" target="_blank">Homebox HA Addon</a>
             </p>
         </footer>
     </div>

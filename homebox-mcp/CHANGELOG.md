@@ -5,6 +5,219 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.7.0] - 2026-12-25
+
+First release from `master` since 0.6.1: it brings in everything developed as
+0.5.1dev1 to 0.5.1dev11 (detailed below).
+
+### Security
+
+- The MCP auth token is no longer partly written to the add-on log. **After
+  updating, generate a new `mcp_auth_token`** (see 0.5.1dev11).
+
+### Added
+
+- Attach photos and documents to items, from a file or from a URL.
+- Purchase, warranty and sold fields in `homebox_update_item`, fractional
+  quantities, and clear errors when a field is over Homebox's length limit.
+
+### Fixed
+
+- `homebox_update_item` no longer wipes the fields that were not passed.
+
+## [0.5.1dev11] - 2026-12-25
+
+### Security
+
+- **The MCP auth token was partly written to the add-on log.** Every request
+  to `/sse` logged the first 50 characters of the `Authorization` header, so
+  up to 43 characters of a Bearer token. The log now only says whether the
+  header is `present` or `missing`.
+- A Basic auth decoding error now logs only the error type (its message could
+  quote bytes of the credentials), and a rejected token no longer logs its
+  length.
+- If you share or keep add-on logs from an earlier version, generate a new
+  `mcp_auth_token` after updating.
+
+## [0.5.1dev9] - 2026-08-16
+
+### Fixed
+
+- **`quantity` was typed as an integer, rejecting the fractional
+  quantities Homebox itself has supported since v0.25.0** (e.g. `2.5`
+  units of something sold by partial amounts). `homebox_create_item` and
+  `homebox_update_item` now accept `quantity` as a number; docstrings
+  note that fractional values require Homebox v0.25.0+ (older versions
+  accept whole numbers only). Unlike the entities-only fields added
+  earlier in this changelog, this applies to both API modes: Homebox's
+  fractional-quantity support (PR sysadminsmedia/homebox#1372) landed in
+  the legacy `Item` model before the v0.26.0 entity merge, so it was
+  never entities-specific.
+
+## [0.5.1dev8] - 2026-08-16
+
+### Changed
+
+- **Recommended Homebox addon link updated.** The previously recommended
+  [homebox-ingress-ha-addon](https://github.com/Oddiesea/homebox-ingress-ha-addon)
+  no longer exists; replaced everywhere (`README.md`, `README-pt-br.md`,
+  `DOCS.md`, `DOCS-pt-br.md`, the addon's dashboard footer) with
+  [Crafter-Y/homebox-addon](https://github.com/Crafter-Y/homebox-addon).
+- **Fixed this addon's own install instructions pointing at the upstream
+  repo instead of this fork.** `README.md`/`README-pt-br.md` told users to
+  add `https://github.com/oangelo/homebox-mcp` — the unmaintained upstream
+  — instead of `https://github.com/MB901/homebox-mcp`, the repo this
+  addon's own `config.yaml` (`url:`) actually points to and where every
+  fix in this changelog lives.
+- **Added "My Home Assistant" one-click install buttons** for both this
+  addon and the recommended Homebox addon. For this addon, the button uses
+  the `supervisor_addon` redirect (`addon` + `repository_url` params),
+  which adds the repository and opens the addon's install page in one
+  step, rather than just the `supervisor_add_addon_repository` redirect
+  used for the Homebox addon link (add-repository only, then find and
+  install manually).
+- Collapsed each "Manual install" step list into a `<details>` dropdown
+  below its one-click button, so the button is the first thing readers see.
+
+## [0.5.1dev7] - 2026-08-16
+
+### Changed
+
+- **`homebox_add_item_attachment`'s size limit dropped from 10 MB to 1 MB.**
+  Root cause of a reported "Claude hangs" issue: attaching a file through
+  this base64 tool requires the *calling model* to generate the entire
+  file as base64 text to compose the tool call — a 1 MB file is already
+  ~1.37M characters of output. Confirmed via the MCP spec (through the
+  2026-07-28 RC) and Claude's own host implementations that there is
+  currently no way for a client to inject an uploaded file's bytes into a
+  tool argument without the model generating them itself (MCP Resources
+  only flow server→client; no Claude host auto-populates a tool argument
+  from a chat attachment). A cap far below the old 10 MB limit — and a
+  docstring that says so plainly — turns an oversized attempt into an
+  immediate, clear error instead of a multi-minute (or failing)
+  generation. `homebox_add_item_attachment_from_url` is unaffected and
+  still capped at 10 MB: the server downloads the file directly, so the
+  model only ever supplies a short URL, with no generation-cost problem.
+
+## [0.5.1dev6] - 2026-08-15
+
+### Added
+
+- **Character-limit validation for text fields**, matching Homebox's own
+  `name` (255), `description` (1000), `notes` (1000), `serial_number`
+  (255), `model_number` (255), `manufacturer` (255), `warranty_details`
+  (1000), `purchase_from` (255), `sold_to` (255), `sold_notes` (1000),
+  and label `color` (255) limits. Exceeding a limit now raises a clear
+  error from the MCP itself instead of reaching Homebox — this matters
+  most for `notes`, `serial_number`, `warranty_details`, `sold_notes`,
+  and `color`, which Homebox only enforces at the database layer, not
+  via its request validator, so an over-limit value previously failed
+  with an opaque server error rather than a clean rejection. Every
+  affected tool's docstring now also states the limit up front.
+
+## [0.5.1dev5] - 2026-08-15
+
+### Added
+
+- **`homebox_update_item` now supports 8 additional fields**:
+  `lifetime_warranty`, `warranty_expires`, `warranty_details`,
+  `purchase_from`, `sold_date`, `sold_to`, `sold_price`, `sold_notes`.
+  These match fields Homebox's `EntityUpdate` API already supports but
+  this MCP didn't expose. Like `purchase_date`, they only apply in
+  entities mode (Homebox v0.26.0+) and are ignored against the legacy
+  API. `homebox_get_item` also now surfaces these fields (when set)
+  plus `attachments` and `entityType`, which were previously stripped
+  out by `_normalize_item()`'s allowlist.
+
+## [0.5.1dev4] - 2026-08-15
+
+### Fixed
+
+- **`homebox_update_item` (entities mode) silently wiped any field not
+  explicitly passed** — `insured`, `archived`, `asset_id`,
+  `serial_number`, `model_number`, `manufacturer`, `purchase_price`,
+  `purchase_date`, and `notes` were only added to the PUT payload `if
+  <param> is not None`, so an update call that omitted one reset it to
+  empty/zero on Homebox's side instead of leaving it alone. Root cause:
+  Homebox's `PUT /entities/{id}` is a full-replacement update, not a
+  partial patch — any field missing from the JSON body is reset
+  server-side, not preserved. `name`/`description`/`quantity`/`location_id`
+  already correctly fell back to the item's current value when omitted;
+  the other fields didn't follow that same pattern. All of them now do:
+  every call first fetches the item's current state and every field in
+  the PUT payload falls back to it when the caller didn't pass a new
+  value, so a call that only changes one field no longer loses the rest.
+
+## [0.5.1dev3] - 2026-08-15
+
+### Added
+
+- **New tool**: `homebox_add_item_attachment_from_url` - Attach a photo or
+  document to an item by downloading it from a URL, for files found by
+  Claude itself (e.g. a product photo from a web search) rather than ones
+  the user uploaded in chat (that path already works via the existing
+  `homebox_add_item_attachment` base64 tool). Delegates all
+  format-sniffing/validation/upload logic to `add_item_attachment` (same
+  10 MB cap, same JPEG/PNG/GIF/WEBP/HEIC/PDF allowlist by magic bytes).
+  - **SSRF guard**: only `http://`/`https://` URLs are accepted, and the
+    URL's host must resolve to a public IP address — private, loopback,
+    link-local, reserved, multicast, and CGNAT (`100.64.0.0/10`)
+    addresses are all refused, closing off requests to internal Home
+    Assistant services or cloud metadata endpoints. Re-validated on every
+    redirect hop actually followed (capped at 5), so a public URL can't
+    bounce the request to an internal address after the fact.
+  - **Fail-fast extension check**: a URL whose path clearly ends in a
+    known-unsupported extension (`.zip`, `.exe`, `.mp4`, `.docx`, ...) is
+    rejected before any network request, instead of downloading up to
+    10 MB just to have `_sniff_file` reject it afterwards. Deliberately
+    not an allowlist — most legitimate image URLs (CDNs, Wikipedia,
+    search results) have no extension at all or a query string after
+    one, so only recognized-wrong extensions are rejected early;
+    everything else still goes through the real, content-based
+    `_sniff_file` check after download.
+  - The download itself is streamed and aborted as soon as more than
+    10 MB has been read, rather than trusting a `Content-Length` header
+    (which can be absent or wrong) or fully buffering an arbitrarily
+    large response first.
+  - Known limitation, accepted as proportionate to this addon's
+    single-user home-network threat model: this is a pre-flight DNS
+    check, not full DNS-rebinding protection (the resolved address could
+    theoretically change between the check and the actual request a
+    moment later).
+
+## [0.5.1dev2] - 2026-08-15
+
+### Fixed
+
+- **`homebox_update_item` had no way to set an item's purchase date.** Adds
+  a `purchase_date` parameter, accepting `"YYYY-MM-DD"` or a full ISO 8601
+  timestamp. Only applied against the `/entities` API (Homebox v0.26.0+,
+  field `purchaseDate`); ignored on the legacy `/items` API, which isn't
+  a maintenance target going forward. Also added to the set of fields
+  preserved when reading an item back, alongside `purchasePrice`.
+
+## [0.5.1dev1] - 2026-08-15
+
+### Added
+
+- **New tool**: `homebox_add_item_attachment` - Attach a photo or document
+  (manual, warranty, receipt) to an item. The MCP server previously had no
+  way to add attachments at all. Files are passed base64-encoded (MCP tool
+  arguments are JSON, so raw binary isn't an option) and validated
+  **before** anything is uploaded to Homebox:
+  - Only JPEG, PNG, GIF, WEBP, HEIC images and PDF documents are accepted,
+    verified by sniffing the file's magic bytes rather than trusting the
+    caller-supplied filename or content-type.
+  - Uploads over 10 MB are rejected locally (matching Homebox's own
+    default `HBOX_WEB_MAX_UPLOAD_SIZE`), instead of pushing a large
+    payload through the MCP connection just to have the server reject it.
+  - An optional `attachment_type` selects how Homebox classifies the file
+    (`photo`, `manual`, `warranty`, `receipt`, `attachment`), defaulting to
+    `photo` for images and `attachment` for documents.
+  - Works against both the legacy `/items/{id}/attachments` and the
+    v0.26.0+ `/entities/{id}/attachments` endpoints, matching whichever
+    API mode the client already detected.
+
 ## [0.6.1] - 2026-08-14
 
 ### Fixed

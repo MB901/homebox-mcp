@@ -52,10 +52,11 @@ class BearerAuthMiddleware:
         # Check for Authorization header
         auth_header = request.headers.get("Authorization", "")
 
-        # Log headers for debugging (only on /sse endpoint)
+        # Log for debugging (only on /sse endpoint). Never log any part of the
+        # header: it carries the token.
         if path == "/sse":
             logger.info(f"Auth request to {path}")
-            logger.info(f"Authorization header: {auth_header[:50] if auth_header else 'MISSING'}...")
+            logger.info(f"Authorization header: {'present' if auth_header else 'missing'}")
 
         async def deny(content: str) -> None:
             response = Response(
@@ -91,14 +92,15 @@ class BearerAuthMiddleware:
                     token = decoded
                     logger.debug("Using Basic authentication (single value)")
             except Exception as e:
-                logger.error(f"Failed to decode Basic auth: {e}")
+                # Only the error type: the message can quote bytes of the credentials.
+                logger.error(f"Failed to decode Basic auth: {type(e).__name__}")
 
         if not token:
             await deny("Invalid Authorization header format")
             return
 
         if token != config.mcp_auth_token:
-            logger.warning(f"Invalid token received (length: {len(token)})")
+            logger.warning("Invalid token received")
             await deny("Invalid token")
             return
 

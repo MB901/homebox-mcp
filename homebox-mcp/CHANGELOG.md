@@ -5,6 +5,26 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.7.1] - 2026-12-28
+
+### Fixed
+
+- **`homebox_update_location` erased the location's asset ID**, along with
+  its labels, notes, custom fields and every other field the tool does not
+  expose. Homebox's update endpoint replaces the whole record, and only the
+  name, description, parent and type were sent back.
+- `homebox_update_item` and `homebox_move_item` deleted the item's custom
+  fields, turned off its "sync child locations" setting and, for an item
+  stored inside another item, forgot its own location.
+- Updating a record without an asset ID no longer excludes it from Homebox's
+  "Ensure Asset IDs" action.
+- Homebox older than v0.26.0: `homebox_update_item` reset most of the fields
+  that were not passed.
+
+### Added
+
+- Tests for the update tools: `python -m unittest discover -s tests`.
+
 ## [0.7.0] - 2026-12-25
 
 First release from `master` since 0.6.1: it brings in everything developed as

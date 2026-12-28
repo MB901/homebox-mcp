@@ -61,6 +61,64 @@ _MAX_FIELD_LENGTHS: dict[str, int] = {
     "color": 255,
 }
 
+# Fields of an entity (item or location) that Homebox's PUT /entities/{id}
+# writes and that can be sent back exactly as GET returned them. That PUT is a
+# full replacement: any of these missing from the payload is reset to its zero
+# value (custom fields are deleted), so every update must carry them all.
+# Mirrors Homebox's `EntityUpdate` struct, minus parentId / locationId /
+# entityTypeId / tagIds, which GET returns in a different shape.
+_ENTITY_PASSTHROUGH_FIELDS = (
+    "name",
+    "description",
+    "quantity",
+    "assetId",
+    "insured",
+    "archived",
+    "serialNumber",
+    "modelNumber",
+    "manufacturer",
+    "lifetimeWarranty",
+    "warrantyExpires",
+    "warrantyDetails",
+    "purchasePrice",
+    "purchaseDate",
+    "purchaseFrom",
+    "soldDate",
+    "soldTo",
+    "soldPrice",
+    "soldNotes",
+    "notes",
+    "fields",
+    "syncChildEntityLocations",
+)
+
+# Same thing for the legacy PUT /items/{id} (`ItemUpdate` struct), which names
+# a few fields differently.
+_LEGACY_ITEM_PASSTHROUGH_FIELDS = (
+    "name",
+    "description",
+    "quantity",
+    "assetId",
+    "insured",
+    "archived",
+    "serialNumber",
+    "modelNumber",
+    "manufacturer",
+    "lifetimeWarranty",
+    "warrantyExpires",
+    "warrantyDetails",
+    "purchasePrice",
+    "purchaseTime",
+    "purchaseFrom",
+    "soldTime",
+    "soldTo",
+    "soldPrice",
+    "soldNotes",
+    "notes",
+    "fields",
+    "syncChildItemsLocations",
+)
+
 # Extensions that are unambiguously NOT one of the supported attachment
 # formats (JPEG/PNG/GIF/WEBP/HEIC/PDF). Used only as a fail-fast optimization
 # in add_item_attachment_from_url() to skip downloading a URL that's
@@ -333,6 +391,56 @@ class HomeboxClient:
                 normalized[key] = entity[key]
         return normalized
 
+    @staticmethod
+    def _copy_fields(current: dict[str, Any], keys: tuple[str, ...]) -> dict[str, Any]:
+        """Copy the given fields of a fetched record into a PUT payload.
+
+        An empty ``assetId`` is left out: Homebox stores an explicit "" as -1
+        instead of 0, and its "ensure asset IDs" action only numbers the
+        records that are at 0.
+        """
+        data = {key: current[key] for key in keys if current.get(key) is not None}
+        if not data.get("assetId"):
+            data.pop("assetId", None)
+        return data
+
+    @classmethod
+    def _entity_update_payload(cls, current: dict[str, Any]) -> dict[str, Any]:
+        """Build a PUT /entities/{id} payload that changes nothing.
+
+        Callers then overwrite only the fields they were asked to change.
+
+        Args:
+            current: The raw entity, as returned by GET /entities/{id}.
+
+        Returns:
+            A complete payload carrying every writable field.
+        """
+        data = cls._copy_fields(current, _ENTITY_PASSTHROUGH_FIELDS)
+        data["id"] = current.get("id")
+        data["parentId"] = (current.get("parent") or {}).get("id")
+        data["tagIds"] = [tag["id"] for tag in current.get("tags") or []]
+        # Only present when the entity has a location of its own, distinct
+        # from the one it inherits from its parent item.
+        if current.get("locationId"):
+            data["locationId"] = current["locationId"]
+        entity_type_id = (current.get("entityType") or {}).get("id")
+        if entity_type_id:
+            data["entityTypeId"] = entity_type_id
+        return data
+
+    @staticmethod
+    def _set_parent(data: dict[str, Any], parent_id: str | None) -> None:
+        """Move an entity payload under a new parent (empty clears it).
+
+        The entity's own location is dropped with the old parent: Homebox
+        rejects a locationId that differs from a parent location.
+        """
+        new_parent_id = parent_id or None
+        if new_parent_id != data["parentId"]:
+            data["parentId"] = new_parent_id
+            data.pop("locationId", None)
+
     async def _list_entities(self, params: dict[str, Any]) -> list[dict[str, Any]]:
         """List entities (entities mode), returning the raw item array."""
         query: dict[str, Any] = {"pageSize": _ENTITIES_PAGE_SIZE}
@@ -479,34 +587,31 @@ class HomeboxClient:
         self._check_max_length("name", name)
         self._check_max_length("description", description)
 
-        # Fetch current location to preserve fields not provided.
+        # Both PUT endpoints are full-replacement updates: start from the
+        # current record so the fields not being changed are kept.
         current = await self.get_location(location_id)
-        current_parent_id = (
-            current.get("parent", {}).get("id") if current.get("parent") else None
-        )
-
-        data: dict[str, Any] = {
-            "name": name if name is not None else current.get("name", ""),
-            "description": (
-                description if description is not None else current.get("description", "")
-            ),
-            "parentId": current_parent_id,
-        }
-
-        # If parent_id is explicitly provided, use it (empty string clears parent).
-        if parent_id is not None:
-            data["parentId"] = parent_id or None
 
         if await self._get_api_mode() == "legacy":
-            return await self._request("PUT", f"/locations/{location_id}", json=data)
+            # The legacy API only stores these three fields on a location.
+            data: dict[str, Any] = {
+                "name": current.get("name", ""),
+                "description": current.get("description", ""),
+                "parentId": (current.get("parent") or {}).get("id"),
+            }
+            endpoint = f"/locations/{location_id}"
+        else:
+            data = self._entity_update_payload(current)
+            endpoint = f"/entities/{location_id}"
 
-        # Preserve the entity type so the location keeps behaving as a container.
-        current_type_id = (
-            current.get("entityType", {}).get("id") if current.get("entityType") else None
-        )
-        if current_type_id:
-            data["entityTypeId"] = current_type_id
-        return await self._request("PUT", f"/entities/{location_id}", json=data)
+        if name is not None:
+            data["name"] = name
+        if description is not None:
+            data["description"] = description
+        # An empty string clears the parent.
+        if parent_id is not None:
+            self._set_parent(data, parent_id)
+
+        return await self._request("PUT", endpoint, json=data)
 
     async def delete_location(self, location_id: str) -> None:
         """Delete a location.
@@ -743,82 +848,42 @@ class HomeboxClient:
                 notes=notes,
             )
 
-        # Entities mode: read the raw entity to preserve untouched fields.
+        # Entities mode: Homebox's PUT /entities/{id} is a full-replacement
+        # update, not a partial patch. Start from the raw entity so every
+        # field not passed by the caller is sent back unchanged.
         current = await self._request("GET", f"/entities/{item_id}")
-        current_parent = current.get("parent") or {}
-        current_type = current.get("entityType") or {}
-        current_tags = current.get("tags") or []
+        data = self._entity_update_payload(current)
 
-        # Homebox's PUT /entities/{id} is a full-replacement update, not a
-        # partial patch: any field missing from this payload is reset to
-        # its zero value server-side, not left unchanged. Every field below
-        # must therefore always be present, falling back to its current
-        # value when the caller didn't pass one — the same pattern already
-        # used for name/description/quantity/parentId.
-        data: dict[str, Any] = {
-            "id": item_id,
-            "name": name if name is not None else current.get("name", ""),
-            "description": (
-                description if description is not None else current.get("description", "")
-            ),
-            "quantity": quantity if quantity is not None else current.get("quantity", 1),
-            "parentId": location_id if location_id is not None else current_parent.get("id"),
-            "insured": insured if insured is not None else current.get("insured", False),
-            "archived": archived if archived is not None else current.get("archived", False),
-            "assetId": asset_id if asset_id is not None else current.get("assetId", ""),
-            "serialNumber": (
-                serial_number if serial_number is not None else current.get("serialNumber", "")
-            ),
-            "modelNumber": (
-                model_number if model_number is not None else current.get("modelNumber", "")
-            ),
-            "manufacturer": (
-                manufacturer if manufacturer is not None else current.get("manufacturer", "")
-            ),
-            "lifetimeWarranty": (
-                lifetime_warranty
-                if lifetime_warranty is not None
-                else current.get("lifetimeWarranty", False)
-            ),
+        changes = {
+            "name": name,
+            "description": description,
+            "quantity": quantity,
+            "insured": insured,
+            "archived": archived,
+            "assetId": asset_id,
+            "serialNumber": serial_number,
+            "modelNumber": model_number,
+            "manufacturer": manufacturer,
+            "lifetimeWarranty": lifetime_warranty,
             "warrantyExpires": (
-                self._normalize_date(warranty_expires)
-                if warranty_expires is not None
-                else current.get("warrantyExpires", "")
+                self._normalize_date(warranty_expires) if warranty_expires is not None else None
             ),
-            "warrantyDetails": (
-                warranty_details
-                if warranty_details is not None
-                else current.get("warrantyDetails", "")
-            ),
-            "purchasePrice": (
-                purchase_price if purchase_price is not None else current.get("purchasePrice", 0)
-            ),
+            "warrantyDetails": warranty_details,
+            "purchasePrice": purchase_price,
             "purchaseDate": (
-                self._normalize_date(purchase_date)
-                if purchase_date is not None
-                else current.get("purchaseDate", "")
+                self._normalize_date(purchase_date) if purchase_date is not None else None
             ),
-            "purchaseFrom": (
-                purchase_from if purchase_from is not None else current.get("purchaseFrom", "")
-            ),
-            "soldDate": (
-                self._normalize_date(sold_date)
-                if sold_date is not None
-                else current.get("soldDate", "")
-            ),
-            "soldTo": sold_to if sold_to is not None else current.get("soldTo", ""),
-            "soldPrice": sold_price if sold_price is not None else current.get("soldPrice", 0),
-            "soldNotes": sold_notes if sold_notes is not None else current.get("soldNotes", ""),
-            "notes": notes if notes is not None else current.get("notes", ""),
+            "purchaseFrom": purchase_from,
+            "soldDate": self._normalize_date(sold_date) if sold_date is not None else None,
+            "soldTo": sold_to,
+            "soldPrice": sold_price,
+            "soldNotes": sold_notes,
+            "notes": notes,
+            "tagIds": labels,
         }
-        if current_type.get("id"):
-            data["entityTypeId"] = current_type["id"]
-
-        # Tags (labels)
-        if labels is not None:
-            data["tagIds"] = labels
-        elif current_tags:
-            data["tagIds"] = [tag["id"] for tag in current_tags]
+        data.update({key: value for key, value in changes.items() if value is not None})
+        if location_id is not None:
+            self._set_parent(data, location_id)
 
         entity = await self._request("PUT", f"/entities/{item_id}", json=data)
         return self._normalize_item(entity)
@@ -841,46 +906,36 @@ class HomeboxClient:
         notes: str | None,
     ) -> dict[str, Any]:
         """Update an item against the legacy ``/items`` endpoint."""
-        # First get the current item to preserve existing values
+        # Full-replacement update here too: start from the current item so the
+        # fields not being changed are kept.
         current = await self._request("GET", f"/items/{item_id}")
+        data = self._copy_fields(current, _LEGACY_ITEM_PASSTHROUGH_FIELDS)
+        data["id"] = item_id
+        data["locationId"] = (current.get("location") or {}).get("id", "")
+        if current.get("parent"):
+            data["parentId"] = current["parent"].get("id")
+        # Later legacy versions already say "tags" instead of "labels".
+        labels_key, label_ids_key = (
+            ("tags", "tagIds") if "tags" in current else ("labels", "labelIds")
+        )
+        data[label_ids_key] = [label["id"] for label in current.get(labels_key) or []]
 
-        data: dict[str, Any] = {
-            "id": item_id,
-            "name": name if name is not None else current.get("name", ""),
-            "description": (
-                description if description is not None else current.get("description", "")
-            ),
-            "quantity": quantity if quantity is not None else current.get("quantity", 1),
-            "locationId": (
-                location_id
-                if location_id is not None
-                else current.get("location", {}).get("id", "")
-            ),
+        changes = {
+            "name": name,
+            "description": description,
+            "quantity": quantity,
+            "locationId": location_id,
+            label_ids_key: labels,
+            "insured": insured,
+            "archived": archived,
+            "assetId": asset_id,
+            "serialNumber": serial_number,
+            "modelNumber": model_number,
+            "manufacturer": manufacturer,
+            "purchasePrice": purchase_price,
+            "notes": notes,
         }
-
-        # Handle labels
-        if labels is not None:
-            data["labelIds"] = labels
-        elif current.get("labels"):
-            data["labelIds"] = [label["id"] for label in current["labels"]]
-
-        # Optional fields
-        if insured is not None:
-            data["insured"] = insured
-        if archived is not None:
-            data["archived"] = archived
-        if asset_id is not None:
-            data["assetId"] = asset_id
-        if serial_number is not None:
-            data["serialNumber"] = serial_number
-        if model_number is not None:
-            data["modelNumber"] = model_number
-        if manufacturer is not None:
-            data["manufacturer"] = manufacturer
-        if purchase_price is not None:
-            data["purchasePrice"] = purchase_price
-        if notes is not None:
-            data["notes"] = notes
+        data.update({key: value for key, value in changes.items() if value is not None})
 
         return await self._request("PUT", f"/items/{item_id}", json=data)
 
